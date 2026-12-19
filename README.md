@@ -235,10 +235,13 @@ reported in the automation trace; other delivery branches still run.
   after the near-complete progress trigger is treated as completion because some
   printers report `finish` only briefly.
 - Paused, running and unavailable states do not produce a success on timeout.
-- Only one run is active at a time. Additional triggers during capture, waiting
-  or custom actions are ignored, preventing duplicate photos and notifications.
-- Cooldown is measured from the start of the previous run and applies to both
-  success and fault triggers. Set it to zero if every separate event is needed.
+- Only one run captures a photo and delivers the result. During that run, another
+  progress or finish trigger is ignored. A qualifying fault trigger updates the
+  automation's `last_triggered` timestamp and exits immediately. The first run
+  checks that timestamp before delivery, so a fault that clears during capture
+  or waiting still wins over success. Delivery actions already started are final.
+- Cooldown between separate alerts uses the latest accepted trigger, including
+  a fault during capture. Set it to zero if every separate event is needed.
 - Notification channels, TTS and custom actions run independently after capture;
   an unavailable optional service does not block the other branches.
 - Snapshot errors appear in the trace but do not block text alerts. Check the

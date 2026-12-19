@@ -561,7 +561,10 @@ blueprint:
             text: {}
 
 # One run owns the snapshot while waiting for the final printer state.
-mode: single
+# Only the first run takes the photo and delivers messages. A concurrent
+# fault may update last_triggered, then exits before any side effects.
+mode: parallel
+max: 2
 max_exceeded: silent
 
 variables:
@@ -672,8 +675,12 @@ condition:
   - condition: template
     value_template: >
       {% set last = this.attributes.last_triggered | default(none) %}
-      {{ last is none or
-         as_timestamp(now()) - as_timestamp(last) >= 60 * (cooldown_minutes | int) }}
+      {% if this.attributes.current | int(0) > 0 %}
+        {{ trigger.id in ['status_failed', 'error_detected'] }}
+      {% else %}
+        {{ last is none or
+           as_timestamp(now()) - as_timestamp(last) >= 60 * (cooldown_minutes | int) }}
+      {% endif %}
   - condition: template
     value_template: >
       {{ trigger.id in ['status_failed', 'error_detected'] or progress > 0 or
@@ -684,8 +691,12 @@ condition:
          trigger.from_state.state not in ['offline', 'unavailable', 'unknown'] }}
 
 action:
+  - condition: template
+    value_template: "{{ this.attributes.current | int(0) == 0 }}"
+
   # Preserve fault evidence even if the sensor clears during snapshot capture.
   - variables:
+      started_at: "{{ as_timestamp(state_attr(this.entity_id, 'last_triggered')) }}"
       triggered_fault: >
         {{ trigger.id in ['status_failed', 'error_detected'] or
            is_state(print_status_sensor, 'failed') or is_state(print_error_binary, 'on') }}
@@ -745,7 +756,8 @@ action:
         value_template: "{{ trigger.id == 'progress_threshold' and not triggered_fault }}"
     then:
       - wait_template: >
-          {{ states(print_status_sensor) in ['finish', 'failed', 'idle'] or
+          {{ as_timestamp(state_attr(this.entity_id, 'last_triggered')) > started_at or
+             states(print_status_sensor) in ['finish', 'failed', 'idle'] or
              is_state(print_error_binary, 'on') }}
         timeout:
           minutes: 10
@@ -754,7 +766,8 @@ action:
   # Capture the outcome before any further delays or optional delivery actions.
   - variables:
       is_fault: >
-        {{ triggered_fault or is_state(print_status_sensor, 'failed') or
+        {{ triggered_fault or as_timestamp(state_attr(this.entity_id, 'last_triggered')) > started_at or
+           is_state(print_status_sensor, 'failed') or
            is_state(print_error_binary, 'on') }}
       status: "{{ states(print_status_sensor) }}"
       progress: "{{ states(progress_sensor) | int(0) }}"

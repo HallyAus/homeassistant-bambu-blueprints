@@ -235,6 +235,47 @@ async def test_fault_is_preserved_when_sensor_clears_during_snapshot(runtime):
     assert len(runtime.matching("test", "fault")) == 1
 
 
+@pytest.mark.parametrize("kind", ["status", "binary"])
+@pytest.mark.parametrize("light", [False, True])
+async def test_transient_fault_during_progress_snapshot(runtime, kind, light):
+    async def during_capture():
+        if kind == "status":
+            runtime.set("sensor.printer_status", "failed")
+        else:
+            runtime.set("binary_sensor.printer_error", "on")
+            runtime.set("binary_sensor.printer_error", "off")
+        runtime.set("sensor.printer_status", "idle")
+
+    await runtime.start(hook=during_capture, cooldown_minutes=5,
+                        success_actions=[{"service": "test.success"}],
+                        fault_actions=[{"service": "test.fault"}],
+                        **({"snapshot_light": "light.printer"} if light else {}))
+    runtime.set("sensor.printer_progress", "100")
+    await runtime.finish()
+    assert len(runtime.matching("camera")) == 1
+    assert len(runtime.matching("notify")) == 1
+    assert "FAULT" in runtime.matching("notify")[0].data["title"]
+    assert not runtime.matching("test", "success")
+    assert len(runtime.matching("test", "fault")) == 1
+    assert len(runtime.matching("light", "turn_off")) == int(light)
+
+
+async def test_short_error_after_snapshot_ends_progress_wait(runtime):
+    await runtime.start(cooldown_minutes=5,
+                        success_actions=[{"service": "test.success"}],
+                        fault_actions=[{"service": "test.fault"}])
+    runtime.set("sensor.printer_progress", "100")
+    await asyncio.wait_for(runtime.snapshot.wait(), 5)
+    runtime.set("binary_sensor.printer_error", "on")
+    runtime.set("binary_sensor.printer_error", "off")
+    await runtime.finish()
+    assert len(runtime.matching("camera")) == 1
+    assert len(runtime.matching("notify")) == 1
+    assert "FAULT" in runtime.matching("notify")[0].data["title"]
+    assert not runtime.matching("test", "success")
+    assert len(runtime.matching("test", "fault")) == 1
+
+
 async def test_optional_service_failures_do_not_block_other_channels_or_custom_actions(runtime):
     runtime.failing.update({("notify", "mobile_app_phone"), ("camera", "snapshot"), ("light", "turn_on")})
     await runtime.start(snapshot_light="light.printer", notify_entities=["notify.phone"],
