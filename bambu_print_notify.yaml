@@ -763,6 +763,11 @@ action:
           minutes: 10
         continue_on_timeout: false
 
+  # Give state triggers queued by the camera service an event-loop turn.
+  # Newer cores can otherwise run straight through to delivery on idle.
+  - delay:
+      milliseconds: 1
+
   # Capture the outcome before any further delays or optional delivery actions.
   - variables:
       is_fault: >
