@@ -188,8 +188,10 @@ async def test_waits_for_actual_completion_and_refreshes_message(runtime):
 
 
 @pytest.mark.parametrize("service", ["mobile_app_phone", "notify.mobile_app_phone", "  notify.mobile_app_phone  "])
-async def test_legacy_service_retains_rich_payload(runtime, service):
+@pytest.mark.parametrize("light", [False, True])
+async def test_legacy_service_retains_rich_payload(runtime, service, light):
     await runtime.start(notify_device=service, success_notification_type="critical",
+                        **({"snapshot_light": "light.printer"} if light else {}),
                         printers_view_uri='/lovelace/printers?name="P1S"')
     runtime.set("sensor.printer_status", "finish")
     await runtime.finish()
