@@ -65,6 +65,9 @@ homeassistant:
 Validate configuration and restart Home Assistant if you changed this setting.
 Files under `/config/www` are served through `/local` without authentication;
 only use a camera whose snapshots you are comfortable exposing this way.
+If the camera service reports a failure, the alert continues without an image.
+The previous file can still be accessed by its URL. A camera that silently
+returns an old frame cannot be detected by the blueprint.
 
 ### Updating an existing automation
 

@@ -696,6 +696,7 @@ action:
 
   # Preserve fault evidence even if the sensor clears during snapshot capture.
   - variables:
+      snapshot_captured: false
       started_at: "{{ as_timestamp(state_attr(this.entity_id, 'last_triggered')) }}"
       triggered_fault: >
         {{ trigger.id in ['status_failed', 'error_detected'] or
@@ -717,12 +718,16 @@ action:
         continue_on_error: true
       - delay:
           seconds: "{{ [snapshot_delay_seconds | int, 0] | max }}"
-      - service: camera.snapshot
-        target:
-          entity_id: "{{ camera_entity }}"
-        data:
-          filename: "{{ snapshot_file }}"
+      - alias: Attach the snapshot only after a successful camera call
         continue_on_error: true
+        sequence:
+          - service: camera.snapshot
+            target:
+              entity_id: "{{ camera_entity }}"
+            data:
+              filename: "{{ snapshot_file }}"
+          - variables:
+              snapshot_captured: true
       - if:
           - condition: template
             value_template: "{{ not light_was_on }}"
@@ -741,12 +746,16 @@ action:
     else:
       - delay:
           seconds: "{{ [snapshot_delay_seconds | int, 0] | max }}"
-      - service: camera.snapshot
-        target:
-          entity_id: "{{ camera_entity }}"
-        data:
-          filename: "{{ snapshot_file }}"
+      - alias: Attach the snapshot only after a successful camera call
         continue_on_error: true
+        sequence:
+          - service: camera.snapshot
+            target:
+              entity_id: "{{ camera_entity }}"
+            data:
+              filename: "{{ snapshot_file }}"
+          - variables:
+              snapshot_captured: true
 
   # A template checks the current state immediately as well as future changes.
   # 'idle' covers printers that briefly report finish during snapshot capture.
@@ -856,13 +865,8 @@ action:
               - condition: template
                 value_template: "{{ notify_service != '' }}"
             then:
-              - service: "{{ notify_service }}"
-                continue_on_error: true
-                data:
-                  title: "{{ notification_title }}"
-                  message: "{{ notification_message }}"
-                  data:
-                    image: "{{ snapshot_url }}"
+              - variables:
+                  mobile_payload:
                     tag: "bambu_print_{{ snapshot_key }}"
                     sticky: "{{ is_fault }}"
                     persistent: "{{ is_fault }}"
@@ -872,6 +876,14 @@ action:
                     actions: >
                       {{ [{'action': 'URI', 'title': 'Open Printers', 'uri': printers_view_uri}]
                          if printers_view_uri != '' else [] }}
+              - service: "{{ notify_service }}"
+                continue_on_error: true
+                data:
+                  title: "{{ notification_title }}"
+                  message: "{{ notification_message }}"
+                  data: >
+                    {{ dict(mobile_payload, image=snapshot_url)
+                       if snapshot_captured else mobile_payload }}
       - alias: Notify entities
         sequence:
           - if:
