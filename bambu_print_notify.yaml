@@ -1,8 +1,8 @@
 blueprint:
   name: Bambu printer – finish / fault notify with snapshot (v4.2)
   description: >
-    Sends a Home Assistant mobile notification with a camera snapshot when a
-    Bambu printer finishes or faults.
+    Sends a mobile alert when a Bambu printer finishes or faults. Optional
+    photos require authenticated local media. Leave the camera empty for text only.
 
 
     **Features:**
@@ -144,7 +144,9 @@ blueprint:
             entity:
               domain: sensor
         camera:
-          name: Printer camera
+          name: Printer camera (optional)
+          description: Leave empty for text alerts. Images require authenticated local media at /media.
+          default: ""
           selector:
             entity:
               domain: camera
@@ -617,9 +619,13 @@ variables:
   progress: "{{ states(progress_sensor) | int(0) }}"
   current_stage: "{{ states(current_stage_sensor) }}"
 
-  # Check if light is configured (handle both empty string and empty list)
+  can_capture: >
+    {{ camera_entity is string and camera_entity.startswith('camera.')
+       and has_value(camera_entity) and not is_state(camera_entity, 'off') }}
+
+  # Only warm up the light for a configured, available camera.
   has_snapshot_light: >
-    {{ snapshot_light is defined and snapshot_light not in ['', [], none] }}
+    {{ can_capture and snapshot_light is defined and snapshot_light not in ['', [], none] }}
 
   # Check if TTS is configured
   has_tts: >
@@ -634,8 +640,8 @@ variables:
 
   # Stable, safe filename per automation; cache bust per run without accumulating files.
   snapshot_key: "{{ this.entity_id | replace('automation.', '') | slugify }}"
-  snapshot_file: "/config/www/snapshots/bambu_{{ snapshot_key }}.jpg"
-  snapshot_url: "/local/snapshots/bambu_{{ snapshot_key }}.jpg?v={{ as_timestamp(now()) | int }}"
+  snapshot_file: "/media/bambu_{{ snapshot_key }}.jpg"
+  snapshot_url: "/media/local/bambu_{{ snapshot_key }}.jpg?v={{ as_timestamp(now()) | int }}"
 
 trigger:
   # Numeric-state 'above' is exclusive: 99 captures when progress exceeds 99.
@@ -718,10 +724,13 @@ action:
           brightness_pct: "{{ snapshot_light_brightness | int }}"
         continue_on_error: true
   - delay:
-      seconds: "{{ [snapshot_delay_seconds | int, 0] | max }}"
+      seconds: "{{ [snapshot_delay_seconds | int, 0] | max if can_capture else 0 }}"
   - alias: Attach the snapshot only after a successful camera call
     continue_on_error: true
     sequence:
+      - condition: template
+        value_template: >
+          {{ can_capture and has_value(camera_entity) and not is_state(camera_entity, 'off') }}
       - service: camera.snapshot
         target:
           entity_id: "{{ camera_entity }}"
@@ -734,7 +743,8 @@ action:
           snapshot_captured: true
   - variables:
       snapshot_captured: >
-        {{ snapshot_captured or (wait is defined and wait.completed) }}
+        {{ (snapshot_captured or (wait is defined and wait.completed))
+           and can_capture and has_value(camera_entity) and not is_state(camera_entity, 'off') }}
   - if:
       - condition: template
         value_template: "{{ has_snapshot_light }}"

@@ -28,7 +28,7 @@ A powerful Home Assistant blueprint that sends mobile notifications with camera 
 
 - Home Assistant **2024.6.0** or newer
 - [Bambu Lab integration](https://github.com/greghesp/ha-bambulab) installed and configured
-- A camera entity for your printer
+- For photos, a printer camera and authenticated local media. Leave the camera empty for text alerts.
 - (Optional) Mobile app for push notifications
 - (Optional) Media player for TTS announcements
 
@@ -52,28 +52,37 @@ A powerful Home Assistant blueprint that sends mobile notifications with camera 
 3. Paste the raw GitHub URL - https://raw.githubusercontent.com/HallyAus/homeassistant-bambu-blueprints/refs/heads/main/blueprints/automation/danielhall/bambu_print_notify.yaml
 4. Click **Preview** then **Import**
 
-Create `/config/www/snapshots/` before enabling the automation, and allow camera
-snapshots to be written there in `configuration.yaml` (merge this into your existing
-`homeassistant:` configuration):
+### Private notification images
 
-```yaml
-homeassistant:
-  allowlist_external_dirs:
-    - /config/www/snapshots
-```
+For photos, enable [Media source](https://www.home-assistant.io/integrations/media_source/)
+and check that Home Assistant can write to the local media folder mapped as
+`local` at `/media`. This is the standard layout on Home Assistant OS. Container
+installations need a writable media mount. If your layout differs, leave the
+camera empty for text alerts until the mapping is ready.
 
-Validate configuration and restart Home Assistant if you changed this setting.
-Files under `/config/www` are served through `/local` without authentication;
-only use a camera whose snapshots you are comfortable exposing this way.
-If the camera service reports a failure, the alert continues without an image.
-The previous file can still be accessed by its URL. A camera that silently
-returns an old frame cannot be detected by the blueprint.
+Each automation reuses one JPEG under `/media`. The mobile notification uses a
+[relative Companion attachment](https://companion.home-assistant.io/docs/notifications/notification-attachments/)
+under `/media/local/`. Home Assistant authentication is required. Other authorised
+users with media access may also see the image. Check the app's server connection
+on Wi-Fi and over your normal secure remote connection. No public fallback is used.
+
+If the camera is missing, off or unavailable, or reports a capture failure,
+the notification omits the image. A service that returns success without
+writing a fresh frame can still leave a previous photo in place. Use text alerts
+if you cannot rely on the camera to report failures.
 
 ### Updating an existing automation
 
 Re-import the blueprint, or replace the YAML at the **same path** referenced by
 your automation and reload automations. Both YAML copies in this repository are
-identical. Existing inputs retain their names and defaults.
+identical. Existing camera selections remain in place. Saved imports do not
+update automatically.
+
+Older versions wrote images under `/config/www/snapshots/`, served without
+authentication. Updating the blueprint does not remove old images or cached
+copies. After confirming the migration, move only the affected images out of
+public storage, review any caches and check that their old links no longer work.
+Retire the old directory permission only if nothing else needs it.
 
 - Existing legacy mobile services continue to work, with or without `notify.`.
 - For a notify entity, clear **Legacy notify service** and select **Notify entities**.
@@ -95,7 +104,7 @@ identical. Existing inputs retain their names and defaults.
 | **Printer name sensor** | Your printer's name |
 | **Task name sensor** | Current print job name |
 | **Print weight sensor** | Print weight in grams |
-| **Camera** | Your printer's camera entity |
+| **Camera** | Optional printer camera. Leave empty to skip snapshots and the snapshot light. |
 | **Notifications enabled** | input_boolean to enable/disable |
 
 ### Snapshot Settings
@@ -210,7 +219,7 @@ This happens when trying to reimport from a URL. Instead:
 
 ### Snapshots not saving
 
-1. Ensure `/config/www/snapshots/` directory exists
+1. Check that the local media directory is mounted at `/media` and named `local`.
 2. Check Home Assistant has write permissions
 3. Verify your camera entity is working
 
