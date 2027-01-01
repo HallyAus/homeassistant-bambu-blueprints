@@ -2,7 +2,7 @@ blueprint:
   name: Bambu printer – finish / fault notify with snapshot (v4.2)
   description: >
     Sends a mobile alert when a Bambu printer finishes or faults. Optional
-    photos require authenticated local media. Leave the camera empty for text only.
+    photos require authenticated local media and a Folder watcher. Alerts default to text.
 
 
     **Features:**
@@ -160,6 +160,17 @@ blueprint:
       description: Configure snapshot capture behavior
       collapsed: true
       input:
+        snapshot_watcher:
+          name: Snapshot Folder watcher (optional)
+          description: >
+            Leave empty for text alerts. For images, select a Folder watcher
+            event entity covering this automation's JPEG files under /media/bambu.
+            The filesystem must report closed events for completed writes.
+          default: ""
+          selector:
+            entity:
+              domain: event
+              integration: folder_watcher
         snapshot_light:
           name: Snapshot light (optional)
           description: >
@@ -579,6 +590,7 @@ variables:
   task_name_sensor: !input task_name_sensor
   print_weight_sensor: !input print_weight_sensor
   camera_entity: !input camera
+  snapshot_watcher: !input snapshot_watcher
   notifications_enabled_boolean: !input notifications_enabled_boolean
 
   # Snapshot settings
@@ -620,7 +632,9 @@ variables:
   current_stage: "{{ states(current_stage_sensor) }}"
 
   can_capture: >
-    {{ camera_entity is string and camera_entity.startswith('camera.')
+    {{ snapshot_watcher is string and snapshot_watcher.startswith('event.')
+       and expand(snapshot_watcher) | count == 1 and not is_state(snapshot_watcher, 'unavailable')
+       and camera_entity is string and camera_entity.startswith('camera.')
        and has_value(camera_entity) and not is_state(camera_entity, 'off') }}
 
   # Only warm up the light for a configured, available camera.
@@ -638,10 +652,13 @@ variables:
     {{ name if name.startswith('notify.') else 'notify.' ~ name if name else '' }}
   tts_action: "{{ tts_service | trim or 'tts.speak' }}"
 
-  # Stable, safe filename per automation; cache bust per run without accumulating files.
+  # Use at most two private files per automation, avoiding the last observed slot.
   snapshot_key: "{{ this.entity_id | replace('automation.', '') | slugify }}"
-  snapshot_file: "/media/bambu_{{ snapshot_key }}.jpg"
-  snapshot_url: "/media/local/bambu_{{ snapshot_key }}.jpg?v={{ as_timestamp(now()) | int }}"
+  snapshot_dir: "/media/bambu/{{ snapshot_key }}"
+  snapshot_slot: >
+    {{ 'b' if can_capture and state_attr(snapshot_watcher, 'path') == snapshot_dir ~ '/a.jpg' else 'a' }}
+  snapshot_file: "{{ snapshot_dir }}/{{ snapshot_slot }}.jpg"
+  snapshot_url: "/media/local/bambu/{{ snapshot_key }}/{{ snapshot_slot }}.jpg?v={{ (as_timestamp(now()) * 1000000) | int }}"
 
 trigger:
   # Numeric-state 'above' is exclusive: 99 captures when progress exceeds 99.
@@ -725,7 +742,10 @@ action:
         continue_on_error: true
   - delay:
       seconds: "{{ [snapshot_delay_seconds | int, 0] | max if can_capture else 0 }}"
-  - alias: Attach the snapshot only after a successful camera call
+  - variables:
+      previous_event: "{{ states(snapshot_watcher) if can_capture else '' }}"
+      capture_started: "{{ as_timestamp(now()) | round(3, 'floor') }}"
+  - alias: Require a successful camera call and a new close event for this file
     continue_on_error: true
     sequence:
       - condition: template
@@ -736,11 +756,19 @@ action:
           entity_id: "{{ camera_entity }}"
         data:
           filename: "{{ snapshot_file }}"
-      # HA 2024.6 scopes nested variable assignments locally but shares the
-      # wait result. This immediate check marks success without any delay.
-      - wait_template: "{{ true }}"
+      # Core can return success without writing. The event entity retains
+      # a close that arrives before the service returns. It reports milliseconds.
+      - wait_template: >
+          {{ states(snapshot_watcher) != previous_event
+             and state_attr(snapshot_watcher, 'event_type') == 'closed'
+             and state_attr(snapshot_watcher, 'path') == snapshot_file
+             and as_timestamp(states(snapshot_watcher), 0) >= capture_started }}
+        timeout:
+          seconds: 2
+        continue_on_timeout: true
+      # HA 2024.6 scopes these assignments locally but shares the wait result.
       - variables:
-          snapshot_captured: true
+          snapshot_captured: "{{ wait.completed }}"
   - variables:
       snapshot_captured: >
         {{ (snapshot_captured or (wait is defined and wait.completed))

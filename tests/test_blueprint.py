@@ -2,7 +2,7 @@
 
 import asyncio
 import inspect
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -29,6 +29,7 @@ INPUTS = {
     "task_name_sensor": "sensor.printer_task",
     "print_weight_sensor": "sensor.printer_weight",
     "camera": "camera.printer",
+    "snapshot_watcher": "event.printer_media",
     "notifications_enabled_boolean": "input_boolean.notifications",
     "snapshot_delay_seconds": 0,
     "notify_device": "mobile_app_phone",
@@ -45,8 +46,9 @@ def load_blueprint(path):
 def expand(**overrides):
     blueprint = load_blueprint(COPIES[0])
     selected = INPUTS | overrides
-    if selected.get("camera") is None:
-        selected.pop("camera", None)
+    for key in ("camera", "snapshot_watcher"):
+        if selected.get(key) is None:
+            selected.pop(key, None)
     inputs = BlueprintInputs(blueprint, {
         "id": "bambu_test",
         "alias": "Bambu test",
@@ -99,6 +101,11 @@ async def runtime(tmp_path, monkeypatch):
     delivered = asyncio.Event()
     snapshot_hook = None
     failing = set()
+    report_write = True
+
+    def file_event(path, kind="closed", at=None):
+        hass.states.async_set("event.printer_media", (at or datetime.now(UTC)).isoformat(timespec="milliseconds"),
+                              {"event_type": kind, "path": path})
 
     async def record(call):
         calls.append(call)
@@ -108,6 +115,8 @@ async def runtime(tmp_path, monkeypatch):
                 await snapshot_hook()
         if (call.domain, call.service) in failing:
             raise HomeAssistantError("Simulated optional service failure")
+        if call.domain == "camera" and report_write:
+            file_event(call.data["filename"])
         if call.domain == "notify":
             delivered.set()
 
@@ -121,7 +130,7 @@ async def runtime(tmp_path, monkeypatch):
     ]:
         hass.services.async_register(domain, service, record)
     for entity, value in {
-        "camera.printer": "idle",
+        "camera.printer": "idle", "event.printer_media": "unknown",
         "sensor.printer_status": "running", "binary_sensor.printer_error": "off",
         "sensor.printer_stage": "printing", "sensor.printer_progress": "98",
         "sensor.printer_name": "P1S", "sensor.printer_task": "benchy.3mf",
@@ -130,8 +139,11 @@ async def runtime(tmp_path, monkeypatch):
         hass.states.async_set(entity, value)
 
     class Runtime:
-        async def start(self, hook=None, wait_timeout=None, **inputs):
-            nonlocal snapshot_hook
+        emit = staticmethod(file_event)
+
+        async def start(self, hook=None, wait_timeout=None, simulate_write=True, **inputs):
+            nonlocal snapshot_hook, report_write
+            report_write = simulate_write
             snapshot_hook = hook
             config = expand(**inputs)
             if wait_timeout is not None:
@@ -202,9 +214,9 @@ async def test_legacy_service_retains_rich_payload(runtime, service, light):
     payload = runtime.matching("notify")[0].data["data"]
     assert payload["push"]["sound"]["critical"] == 1
     assert payload["sticky"] is False
-    assert runtime.matching("camera")[0].data["filename"] == "/media/bambu_bambu_test.jpg"
+    assert runtime.matching("camera")[0].data["filename"] == "/media/bambu/bambu_test/a.jpg"
     image, query = payload["image"].split("?")
-    assert image == "/media/local/bambu_bambu_test.jpg"
+    assert image == "/media/local/bambu/bambu_test/a.jpg"
     assert query.startswith("v=") and query[2:].isdigit()
     assert payload["actions"][0]["uri"] == '/lovelace/printers?name="P1S"'
 
@@ -425,3 +437,78 @@ async def test_camera_lost_during_capture_omits_image(runtime, state):
     call, = runtime.matching("notify", "mobile_app_phone")
     assert "image" not in call.data["data"]
     assert len(runtime.matching("light", "turn_off")) == 1
+
+
+@pytest.mark.parametrize("watcher", [None, "", "event.missing", "event.printer_media"])
+async def test_no_watcher_defaults_to_text_without_capture(runtime, watcher):
+    runtime.set("event.printer_media", "unavailable")
+    await runtime.start(snapshot_watcher=watcher, snapshot_light="light.printer")
+    runtime.set("sensor.printer_status", "failed")
+    await runtime.finish()
+    call, = runtime.matching("notify")
+    assert "FAULT" in call.data["title"]
+    assert "image" not in call.data["data"]
+    assert not runtime.matching("camera")
+    assert not runtime.matching("light")
+
+
+@pytest.mark.parametrize("signal", ["silent", "other_file", "modified", "old_close"])
+async def test_camera_success_without_fresh_close_sends_only_text(runtime, signal):
+    runtime.emit("/media/bambu/bambu_test/a.jpg", at=datetime.now(UTC) - timedelta(hours=1))
+
+    async def on_capture():
+        if signal == "other_file":
+            runtime.emit("/media/bambu/other/b.jpg")
+        elif signal == "modified":
+            runtime.emit("/media/bambu/bambu_test/b.jpg", "modified")
+        elif signal == "old_close":
+            runtime.emit("/media/bambu/bambu_test/b.jpg", at=datetime.now(UTC) - timedelta(seconds=5))
+
+    await runtime.start(hook=on_capture, simulate_write=False, snapshot_light="light.printer")
+    runtime.set("sensor.printer_status", "failed")
+    await runtime.finish()
+    call, = runtime.matching("notify")
+    assert "FAULT" in call.data["title"]
+    assert "image" not in call.data["data"]
+    assert runtime.matching("camera")[0].data["filename"] == "/media/bambu/bambu_test/b.jpg"
+    assert len(runtime.matching("light", "turn_off")) == 1
+
+
+async def test_close_after_camera_return_confirms_next_slot(runtime):
+    runtime.emit("/media/bambu/bambu_test/a.jpg", at=datetime.now(UTC) - timedelta(hours=1))
+    await runtime.start(simulate_write=False)
+    runtime.set("sensor.printer_status", "finish")
+    await asyncio.wait_for(runtime.snapshot.wait(), timeout=5)
+    await asyncio.sleep(0.05)
+    runtime.emit("/media/bambu/bambu_test/b.jpg")
+    await runtime.finish()
+    call, = runtime.matching("notify")
+    assert call.data["data"]["image"].startswith("/media/local/bambu/bambu_test/b.jpg?v=")
+
+
+async def test_later_progress_wait_cannot_confirm_a_silent_snapshot(runtime):
+    await runtime.start(simulate_write=False)
+    runtime.set("sensor.printer_progress", "100")
+    await asyncio.wait_for(runtime.snapshot.wait(), timeout=5)
+    runtime.set("sensor.printer_status", "finish")
+    await runtime.finish()
+    call, = runtime.matching("notify")
+    assert "image" not in call.data["data"]
+
+
+async def test_repeated_captures_reuse_only_two_private_paths(runtime):
+    await runtime.start()
+    for i in range(3):
+        runtime.set("sensor.printer_status", "finish")
+        await runtime.hass.async_block_till_done()
+        assert len(runtime.matching("notify")) == i + 1
+        runtime.set("sensor.printer_status", "running")
+        await runtime.hass.async_block_till_done()
+    assert [c.data["filename"] for c in runtime.matching("camera")] == [
+        f"/media/bambu/bambu_test/{slot}.jpg" for slot in "aba"
+    ]
+    images = [c.data["data"]["image"] for c in runtime.matching("notify")]
+    assert len(set(images)) == 3
+    assert [u.split("?")[0] for u in images] == [
+        f"/media/local/bambu/bambu_test/{slot}.jpg" for slot in "aba"
+    ]

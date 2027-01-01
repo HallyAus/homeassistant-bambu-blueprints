@@ -28,7 +28,7 @@ A powerful Home Assistant blueprint that sends mobile notifications with camera 
 
 - Home Assistant **2024.6.0** or newer
 - [Bambu Lab integration](https://github.com/greghesp/ha-bambulab) installed and configured
-- For photos, a printer camera and authenticated local media. Leave the camera empty for text alerts.
+- For photos, a camera, authenticated local media and a Folder watcher that reports completed writes.
 - (Optional) Mobile app for push notifications
 - (Optional) Media player for TTS announcements
 
@@ -52,31 +52,44 @@ A powerful Home Assistant blueprint that sends mobile notifications with camera 
 3. Paste the raw GitHub URL - https://raw.githubusercontent.com/HallyAus/homeassistant-bambu-blueprints/refs/heads/main/blueprints/automation/danielhall/bambu_print_notify.yaml
 4. Click **Preview** then **Import**
 
-### Private notification images
+### Optional private notification images
 
-For photos, enable [Media source](https://www.home-assistant.io/integrations/media_source/)
-and check that Home Assistant can write to the local media folder mapped as
-`local` at `/media`. This is the standard layout on Home Assistant OS. Container
-installations need a writable media mount. If your layout differs, leave the
-camera empty for text alerts until the mapping is ready.
+Without a **Snapshot Folder watcher**, the automation sends text without using
+the camera or snapshot light. To opt in to images, follow these steps.
 
-Each automation reuses one JPEG under `/media`. The mobile notification uses a
-[relative Companion attachment](https://companion.home-assistant.io/docs/notifications/notification-attachments/)
-under `/media/local/`. Home Assistant authentication is required. Other authorised
-users with media access may also see the image. Check the app's server connection
-on Wi-Fi and over your normal secure remote connection. No public fallback is used.
+1. Enable [Media source](https://www.home-assistant.io/integrations/media_source/).
+   Check that `local` maps to a writable `/media` directory. Container installations
+   need a writable mount. Keep this directory outside public web storage.
+2. Create `/media/bambu`. Set up [Folder watcher](https://www.home-assistant.io/integrations/folder_watcher/)
+   on that directory with the pattern `*.jpg`. Use the smallest permitted folder.
+   It monitors subdirectories. If you have several busy printers, use a separate
+   watcher for each automation's subdirectory.
+3. Select the printer camera. In Snapshot Settings select the watcher's
+   **event** entity. Reserve the automation's folder for that one writer. Confirm the
+   filesystem reports `closed` events after writes. Leave the watcher empty
+   on systems that do not support these events.
+4. Check [Companion attachments](https://companion.home-assistant.io/docs/notifications/notification-attachments/)
+   on Wi-Fi and over your usual secure remote connection. Relative URLs under
+   `/media/local/` require Home Assistant authentication. Other users with
+   media access may also see the image. There is no public fallback.
 
-If the camera is missing, off or unavailable, or reports a capture failure,
-the notification omits the image. A service that returns success without
-writing a fresh frame can still leave a previous photo in place. Use text alerts
-if you cannot rely on the camera to report failures.
+Each automation reuses at most two JPEGs under `/media/bambu/<automation_id>/`
+using the part of its entity ID after `automation.`. Old notification links
+can show a newer photo after a slot is reused. Renaming an automation leaves
+the old directory in place.
+
+The blueprint checks for a successful camera action and a new `closed` event
+for the exact target path during capture or within two seconds of return.
+Missing confirmation, an unavailable camera or a reported failure leaves
+the image out. This checks a file write. A camera can still supply cached
+image content in a new write.
 
 ### Updating an existing automation
 
 Re-import the blueprint, or replace the YAML at the **same path** referenced by
 your automation and reload automations. Both YAML copies in this repository are
-identical. Existing camera selections remain in place. Saved imports do not
-update automatically.
+identical. Saved imports do not update automatically. Existing camera selections
+remain in place, but photos stay off until you select a Folder watcher.
 
 Older versions wrote images under `/config/www/snapshots/`, served without
 authentication. Updating the blueprint does not remove old images or cached
@@ -104,13 +117,14 @@ Retire the old directory permission only if nothing else needs it.
 | **Printer name sensor** | Your printer's name |
 | **Task name sensor** | Current print job name |
 | **Print weight sensor** | Print weight in grams |
-| **Camera** | Optional printer camera. Leave empty to skip snapshots and the snapshot light. |
 | **Notifications enabled** | input_boolean to enable/disable |
 
 ### Snapshot Settings
 
 | Input | Default | Description |
 |-------|---------|-------------|
+| **Camera** | *none* | Optional printer camera in the printer inputs |
+| **Snapshot Folder watcher** | *none* | Event entity that confirms each completed write |
 | **Snapshot light** | *none* | Light to turn on before capture |
 | **Light brightness** | 100% | Brightness for snapshot light |
 | **Snapshot delay** | 1 sec | Delay for light warmup / camera adjustment |
@@ -221,7 +235,8 @@ This happens when trying to reimport from a URL. Instead:
 
 1. Check that the local media directory is mounted at `/media` and named `local`.
 2. Check Home Assistant has write permissions
-3. Verify your camera entity is working
+3. Verify the camera works and the selected event entity reports a fresh
+   `closed` event with the exact JPEG path. A missing event keeps the alert text only.
 
 ### TTS not working
 
@@ -241,7 +256,7 @@ reported in the automation trace; other delivery branches still run.
 
 ### Timing and failure behaviour
 
-- A progress-triggered run captures a snapshot, then waits up to ten minutes for
+- A progress-triggered run optionally captures a snapshot, then waits up to ten minutes for
   `finish`, `failed`, `idle`, or an active print-error sensor. It checks the current
   state immediately, so a finish during snapshot capture is not missed. `idle`
   after the near-complete progress trigger is treated as completion because some
