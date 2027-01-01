@@ -4,6 +4,19 @@
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-2024.6%2B-blue?style=for-the-badge&logo=home-assistant)](https://www.home-assistant.io/)
 [![License](https://img.shields.io/badge/License-CC0--1.0-green?style=for-the-badge)](LICENSE)
 
+> [!IMPORTANT]
+> **Snapshot privacy for versions that write to `/config/www`**
+>
+> These versions save a photo even when the notification channel sends only
+> text. Anyone with the file URL can read it without signing in. Skip the
+> public folder setup below. Use a separate text alert until an authenticated
+> media version is available. For an existing setup, verify replacement fault
+> alerts before disabling the snapshot automation. Changing the notification
+> target alone leaves capture enabled.
+>
+> After stopping the writer, move its old images outside public storage,
+> review cached copies and check that the old links no longer work.
+
 A powerful Home Assistant blueprint that sends mobile notifications with camera snapshots when your Bambu printer finishes or encounters a fault. Packed with features for the ultimate 3D printing notification experience.
 
 ---
