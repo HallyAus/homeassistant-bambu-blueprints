@@ -188,8 +188,10 @@ async def test_waits_for_actual_completion_and_refreshes_message(runtime):
 
 
 @pytest.mark.parametrize("service", ["mobile_app_phone", "notify.mobile_app_phone", "  notify.mobile_app_phone  "])
-async def test_legacy_service_retains_rich_payload(runtime, service):
+@pytest.mark.parametrize("light", [False, True])
+async def test_legacy_service_retains_rich_payload(runtime, service, light):
     await runtime.start(notify_device=service, success_notification_type="critical",
+                        **({"snapshot_light": "light.printer"} if light else {}),
                         printers_view_uri='/lovelace/printers?name="P1S"')
     runtime.set("sensor.printer_status", "finish")
     await runtime.finish()
@@ -363,3 +365,17 @@ async def test_quiet_hours_cross_midnight(runtime, hour, expected):
         "tts_quiet_hours_end": "07:00:00",
         "now": lambda: datetime(2026, 9, 19, hour),
     }) is expected
+
+
+@pytest.mark.parametrize("light", [False, True])
+async def test_failed_snapshot_omits_previous_photo_but_preserves_fault(runtime, light):
+    runtime.failing.add(("camera", "snapshot"))
+    await runtime.start(fault_actions=[{"service": "test.fault"}],
+                        **({"snapshot_light": "light.printer"} if light else {}))
+    runtime.set("sensor.printer_status", "failed")
+    await runtime.finish()
+    call = runtime.matching("notify", "mobile_app_phone")[0]
+    assert "image" not in call.data["data"]
+    assert "FAULT" in call.data["title"]
+    assert len(runtime.matching("test", "fault")) == 1
+    assert len(runtime.matching("light", "turn_off")) == int(light)
